@@ -1,0 +1,15 @@
+{:paths ["src" "resources"]
+ :deps {org.clojure/clojure {:mvn/version "1.12.0"}
+        com.github.seancorfield/next.jdbc {:mvn/version "1.3.955"}
+        org.postgresql/postgresql {:mvn/version "42.7.4"}
+        io.github.yogthos/mycelium {:git/url "https://github.com/mycelium-clj/mycelium"
+                                    :git/sha "6267f19bc0db626c3b5d5d949ee80337a8e58966"}
+        cheshire/cheshire {:mvn/version "5.13.0"}
+        com.zaxxer/HikariCP {:mvn/version "5.1.0"}}
+ :aliases
+ {:test {:extra-paths ["test"]
+         :extra-deps {lambdaisland/kaocha {:mvn/version "1.91.1392"}
+                      org.testcontainers/postgresql {:mvn/version "1.20.4"}
+                      org.testcontainers/testcontainers {:mvn/version "1.20.4"}
+                      org.clojure/java.jdbc {:mvn/version "0.7.12"}}
+         :main-opts ["-m" "kaocha.runner"]}}}
