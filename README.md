@@ -43,20 +43,42 @@ Implements `mycelium.queue/WorkQueue` backed by Postgres. Tasks survive process 
 
 ## How it works
 
-`absurd-queue` calls Absurd's stored procedures directly via `next.jdbc`:
+`absurd-queue` is a thin mapping over Absurd's stored procedures (called via
+`next.jdbc`). The procedures own the transactional state machine — task/run
+synchronization, expired-lease recovery, retry/backoff, and dead-lettering —
+so the adapter does not hand-roll SQL against Absurd's internal tables:
 
-| Protocol method | Absurd operation |
+| Protocol method | Absurd stored procedure |
 |----------------|-----------------|
-| `enqueue!` | `INSERT` into `t_<queue>` and `r_<queue>` tables |
-| `claim!` | `SELECT ... FOR UPDATE SKIP LOCKED` on pending runs |
-| `complete!` | `UPDATE` run state to `completed` |
-| `fail!` | Mark run failed, create new run with backoff or mark task failed |
-| `heartbeat!` | `UPDATE` `claim_expires_at` |
-| `claimed?` | Check `state = 'running'` with valid lease |
-| `queue-depth` | `COUNT` pending + running tasks |
-| `dead-lettered` | Query failed tasks |
+| `enqueue!` | `spawn_task` (+ `available_at` update for `:run-at`) |
+| `claim!` | `claim_task` (sweeps expired leases, then `FOR UPDATE SKIP LOCKED`) |
+| `complete!` | `complete_run` |
+| `fail!` | `fail_run` (retry with backoff via `retry_strategy`, else dead-letter) |
+| `heartbeat!` | `extend_claim` |
+| `claimed?` | run lookup: `state = 'running'`, owner + live lease |
+| `queue-depth` | `COUNT` of `pending` + `running` + `sleeping` tasks |
+| `dead-lettered` | query `failed` tasks (one row per task) |
 
-Task data and results are serialized as JSONB.
+### Identity mapping
+
+Absurd separates a logical `task_id` from per-attempt `run_id`s. The protocol's
+`task-id` maps to Absurd's **`task_id`**, so the id returned by `enqueue!`
+equals the id returned by `claim!`. This preserves Mycelium's deterministic
+halt/resume correlation (`session-id = (str task-id)`). `complete!`/`fail!`/
+`heartbeat!` resolve the currently-running run for the task and act on it, and
+no-op when called by a non-owner or after the lease has expired.
+
+### Serialization
+
+Task data and results are stored with **Transit-over-JSON** (held as a JSONB
+scalar string) so Clojure values — keywords, namespaced keys, sets, nested
+structures — round-trip without loss. Plain JSON would silently coerce keyword
+values to strings, corrupting workflow data such as `{:reason :review}`.
+
+### Retry backoff
+
+`enqueue!` sets an exponential `retry_strategy` (1s, 2s, 4s, … capped at 60s),
+matching Mycelium's in-memory queue. `fail_run` applies it on each retry.
 
 ## Testing
 
@@ -65,6 +87,14 @@ clojure -M:test
 ```
 
 Tests use Testcontainers to spin up a real Postgres 16 instance. No external database setup needed.
+
+To run against an existing Postgres instead (e.g. when Docker socket
+autodetection is unavailable), set a full JDBC URL:
+
+```bash
+MYCELIUM_ABSURD_JDBC_URL="jdbc:postgresql://localhost:5432/test?user=test&password=test" \
+  clojure -M:test
+```
 
 ## License
 
